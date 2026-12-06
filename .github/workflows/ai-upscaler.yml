@@ -13,9 +13,9 @@ on:
         default: "uhd_ai"
         type: choice
         options:
+          - uhd_ai
           - teks
           - potret
-          - uhd_ai
           - anime
           - blur
           - hd
@@ -23,7 +23,7 @@ on:
       ketelitian_ai:
         description: "Ketelitian AI (0.1 = natural, 0.85 = seimbang, 1.0 = full AI)"
         required: true
-        default: "0.85"
+        default: "0.90"
         type: string
       noise_reduction:
         description: "Noise Reduction (Khusus Video AI Repair)"
@@ -54,10 +54,12 @@ jobs:
       - name: Checkout Repository (Bawa scripts/upscale_engine.py)
         uses: actions/checkout@v4
 
-      - name: Install System Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3 python3-venv curl
+      - name: Cache Python AI Environment
+        id: cache-venv
+        uses: actions/cache@v4
+        with:
+          path: ~/ai_tools/venv
+          key: ai-upscaler-venv-v1-${{ runner.os }}
 
       - name: Setup AI Environment & Alias ai-upscale
         run: |
@@ -65,15 +67,15 @@ jobs:
           TOOLS_DIR="$HOME/ai_tools"
           mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/models" "$GITHUB_WORKSPACE/work"
 
-          # 1. Install PyTorch CPU + Spandrel + gdown
-          python3 -m venv "$TOOLS_DIR/venv"
-          "$TOOLS_DIR/venv/bin/pip" install --quiet --upgrade pip
-          "$TOOLS_DIR/venv/bin/pip" install --quiet --no-cache-dir \
-            torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          "$TOOLS_DIR/venv/bin/pip" install --quiet --no-cache-dir \
-            spandrel spandrel-extra-arches opencv-python-headless numpy pillow gdown
+          if [ "${{ steps.cache-venv.outputs.cache-hit }}" != "true" ]; then
+            python3 -m venv "$TOOLS_DIR/venv"
+            "$TOOLS_DIR/venv/bin/pip" install --quiet --upgrade pip
+            "$TOOLS_DIR/venv/bin/pip" install --quiet --no-cache-dir \
+              torch torchvision --index-url https://download.pytorch.org/whl/cpu
+            "$TOOLS_DIR/venv/bin/pip" install --quiet --no-cache-dir \
+              spandrel spandrel-extra-arches opencv-python-headless numpy pillow gdown
+          fi
 
-          # 2. Buat Alias / Command Wrapper "ai-upscale"
           cat << EOF > "$TOOLS_DIR/bin/ai-upscale"
           #!/usr/bin/env bash
           exec "$TOOLS_DIR/venv/bin/python" "$GITHUB_WORKSPACE/scripts/upscale_engine.py" \
@@ -84,7 +86,7 @@ jobs:
           chmod +x "$TOOLS_DIR/bin/ai-upscale"
           echo "$TOOLS_DIR/bin" >> $GITHUB_PATH
 
-      - name: Ambil FFmpeg & 1 Model AI Terpilih dari Google Drive
+      - name: Ambil FFmpeg & Model AI Terpilih dari Google Drive
         env:
           GDRIVE_TOOLS_FOLDER: "https://drive.google.com/drive/folders/1M-urv5HtW8uvoz6jJjb7NeiRl-tH1kyc"
           SELECTED_MODE: ${{ github.event.inputs.mode }}
@@ -105,7 +107,12 @@ jobs:
               "hd": ["hd_realesr_general_x4v3.pth"],
               "hd_plus": ["hdplus_4x_UltraSharp.pth"],
               "potret": ["hdplus_4x_UltraSharp.pth", "potret_codeformer.pth"],
-              "uhd_ai": ["uhd_RealESRGAN_x4plus.pth"],
+              "uhd_ai": [
+                  "teks_4x_AnimeSharp.pth",
+                  "hdplus_4x_UltraSharp.pth",
+                  "uhd_RealESRGAN_x4plus.pth",
+                  "potret_codeformer.pth",
+              ],
               "anime": ["anime_RealESRGAN_x4plus_anime_6B.pth"],
               "blur": ["blur_4x_ClearRealityV1.pth"],
               "teks": ["teks_4x_AnimeSharp.pth"],
@@ -190,3 +197,4 @@ jobs:
           path: work/${{ env.OUTPUT_FILE }}
           if-no-files-found: error
           compression-level: 0
+          
