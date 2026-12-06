@@ -57,7 +57,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 python3-venv curl megatools
+          sudo apt-get install -y python3 python3-venv curl
 
       - name: Setup AI Environment & Alias ai-upscale
         run: |
@@ -133,7 +133,6 @@ jobs:
           except Exception as e:
               print(f"Selective scan terlewati ({e}), beralih ke full folder fallback...")
 
-          # Fallback jika ada file yang belum terambil
           if not (needed_bins | needed_models).issubset(downloaded):
               tmp_dir = "/tmp/gdrive_tools_all"
               gdown.download_folder(url=folder_url, output=tmp_dir, quiet=False)
@@ -155,7 +154,7 @@ jobs:
         run: |
           set -euxo pipefail
           cd "$GITHUB_WORKSPACE/work"
-          "$HOME/ai_tools/venv/bin/gdown" --fuzzy "${{ github.event.inputs.gdrive_file_link }}"
+          "$HOME/ai_tools/venv/bin/gdown" "${{ github.event.inputs.gdrive_file_link }}"
           ls -lh
 
       - name: Jalankan Alias ai-upscale
@@ -189,4 +188,5 @@ jobs:
         with:
           name: hasil-ai-${{ github.event.inputs.mode }}
           path: work/${{ env.OUTPUT_FILE }}
+          if-no-files-found: error
           compression-level: 0
