@@ -37,7 +37,7 @@ MODEL_CONFIG = {
     },
     "anime": {
         "file": "anime_RealESRGAN_x4plus_anime_6B.pth",
-        "cas": 0.18,
+        "cas": 0.5,
     },
     "blur": {
         "file": "blur_4x_ClearRealityV1.pth",
