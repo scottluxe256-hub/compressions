@@ -1,0 +1,192 @@
+name: AI Photo & Video Upscaler (5K PNG & AI Repair)
+
+on:
+  workflow_dispatch:
+    inputs:
+      gdrive_file_link:
+        description: "Link Google Drive File Foto/Video (Bukan Link Folder)"
+        required: true
+        type: string
+      mode:
+        description: "Pilih Mode AI (Sama seperti Wink)"
+        required: true
+        default: "uhd_ai"
+        type: choice
+        options:
+          - teks
+          - potret
+          - uhd_ai
+          - anime
+          - blur
+          - hd
+          - hd_plus
+      ketelitian_ai:
+        description: "Ketelitian AI (0.1 = natural, 0.85 = seimbang, 1.0 = full AI)"
+        required: true
+        default: "0.85"
+        type: string
+      noise_reduction:
+        description: "Noise Reduction (Khusus Video AI Repair)"
+        required: true
+        default: "1x"
+        type: choice
+        options:
+          - "off"
+          - "1x"
+          - "2x"
+          - "3x"
+      video_resolusi:
+        description: "Target Tinggi Video (Khusus Video: 1080 / 1440 / 2160)"
+        required: true
+        default: "1080"
+        type: choice
+        options:
+          - "1080"
+          - "1440"
+          - "2160"
+
+jobs:
+  run-ai-upscaler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout Repository (Bawa scripts/upscale_engine.py)
+        uses: actions/checkout@v4
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 python3-venv curl megatools
+
+      - name: Setup AI Environment & Alias ai-upscale
+        run: |
+          set -euxo pipefail
+          TOOLS_DIR="$HOME/ai_tools"
+          mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/models" "$GITHUB_WORKSPACE/work"
+
+          # 1. Install PyTorch CPU + Spandrel + gdown
+          python3 -m venv "$TOOLS_DIR/venv"
+          "$TOOLS_DIR/venv/bin/pip" install --quiet --upgrade pip
+          "$TOOLS_DIR/venv/bin/pip" install --quiet --no-cache-dir \
+            torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          "$TOOLS_DIR/venv/bin/pip" install --quiet --no-cache-dir \
+            spandrel spandrel-extra-arches opencv-python-headless numpy pillow gdown
+
+          # 2. Buat Alias / Command Wrapper "ai-upscale"
+          cat << EOF > "$TOOLS_DIR/bin/ai-upscale"
+          #!/usr/bin/env bash
+          exec "$TOOLS_DIR/venv/bin/python" "$GITHUB_WORKSPACE/scripts/upscale_engine.py" \
+            --models-dir "$TOOLS_DIR/models" \
+            --ffmpeg "$TOOLS_DIR/bin/ffmpeg" \
+            --ffprobe "$TOOLS_DIR/bin/ffprobe" "\$@"
+          EOF
+          chmod +x "$TOOLS_DIR/bin/ai-upscale"
+          echo "$TOOLS_DIR/bin" >> $GITHUB_PATH
+
+      - name: Ambil FFmpeg & 1 Model AI Terpilih dari Google Drive
+        env:
+          GDRIVE_TOOLS_FOLDER: "https://drive.google.com/drive/folders/1M-urv5HtW8uvoz6jJjb7NeiRl-tH1kyc"
+          SELECTED_MODE: ${{ github.event.inputs.mode }}
+        run: |
+          set -euxo pipefail
+          TOOLS_DIR="$HOME/ai_tools"
+
+          cat << 'EOF' > fetch_tools.py
+          import os
+          import shutil
+          import gdown
+
+          folder_url = os.environ["GDRIVE_TOOLS_FOLDER"]
+          mode = os.environ["SELECTED_MODE"]
+          tools_dir = os.path.expanduser("~/ai_tools")
+
+          mode_models = {
+              "hd": ["hd_realesr_general_x4v3.pth"],
+              "hd_plus": ["hdplus_4x_UltraSharp.pth"],
+              "potret": ["hdplus_4x_UltraSharp.pth", "potret_codeformer.pth"],
+              "uhd_ai": ["uhd_RealESRGAN_x4plus.pth"],
+              "anime": ["anime_RealESRGAN_x4plus_anime_6B.pth"],
+              "blur": ["blur_4x_ClearRealityV1.pth"],
+              "teks": ["teks_4x_AnimeSharp.pth"],
+          }
+
+          needed_bins = {"ffmpeg", "ffprobe"}
+          needed_models = set(mode_models[mode])
+          downloaded = set()
+
+          print(f"Memindai folder Google Drive untuk mode '{mode}'...")
+          try:
+              entries = gdown.download_folder(url=folder_url, skip_download=True, quiet=True) or []
+              for item in entries:
+                  fname = os.path.basename(item.path)
+                  if fname in needed_bins:
+                      out_path = os.path.join(tools_dir, "bin", fname)
+                      print(f"Mengunduh binary: {fname}")
+                      gdown.download(id=item.id, output=out_path, quiet=False)
+                      downloaded.add(fname)
+                  elif fname in needed_models:
+                      out_path = os.path.join(tools_dir, "models", fname)
+                      print(f"Mengunduh model AI: {fname}")
+                      gdown.download(id=item.id, output=out_path, quiet=False)
+                      downloaded.add(fname)
+          except Exception as e:
+              print(f"Selective scan terlewati ({e}), beralih ke full folder fallback...")
+
+          # Fallback jika ada file yang belum terambil
+          if not (needed_bins | needed_models).issubset(downloaded):
+              tmp_dir = "/tmp/gdrive_tools_all"
+              gdown.download_folder(url=folder_url, output=tmp_dir, quiet=False)
+              for root, _, files in os.walk(tmp_dir):
+                  for fname in files:
+                      src = os.path.join(root, fname)
+                      if fname in needed_bins:
+                          shutil.copy2(src, os.path.join(tools_dir, "bin", fname))
+                      elif fname in needed_models:
+                          shutil.copy2(src, os.path.join(tools_dir, "models", fname))
+              shutil.rmtree(tmp_dir, ignore_errors=True)
+          EOF
+
+          "$TOOLS_DIR/venv/bin/python" fetch_tools.py
+          chmod +x "$TOOLS_DIR/bin/ffmpeg" "$TOOLS_DIR/bin/ffprobe"
+          ls -lh "$TOOLS_DIR/bin" "$TOOLS_DIR/models"
+
+      - name: Download File Foto/Video Target dari Google Drive
+        run: |
+          set -euxo pipefail
+          cd "$GITHUB_WORKSPACE/work"
+          "$HOME/ai_tools/venv/bin/gdown" --fuzzy "${{ github.event.inputs.gdrive_file_link }}"
+          ls -lh
+
+      - name: Jalankan Alias ai-upscale
+        run: |
+          set -euxo pipefail
+          cd "$GITHUB_WORKSPACE/work"
+          INPUT_FILE=$(ls -1 | head -n 1)
+          BASENAME="${INPUT_FILE%.*}"
+          EXT="${INPUT_FILE##*.}"
+          EXT_LOWER=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
+          MODE="${{ github.event.inputs.mode }}"
+
+          if [[ "$EXT_LOWER" == "mp4" || "$EXT_LOWER" == "mkv" || "$EXT_LOWER" == "mov" || "$EXT_LOWER" == "webm" || "$EXT_LOWER" == "avi" ]]; then
+            OUTPUT_FILE="${BASENAME}_AI_${MODE}_${{ github.event.inputs.video_resolusi }}p.mp4"
+          else
+            OUTPUT_FILE="${BASENAME}_AI_${MODE}_5K.png"
+          fi
+
+          ai-upscale \
+            --mode "$MODE" \
+            --input "$INPUT_FILE" \
+            --output "$OUTPUT_FILE" \
+            --fidelity "${{ github.event.inputs.ketelitian_ai }}" \
+            --nr "${{ github.event.inputs.noise_reduction }}" \
+            --video-res "${{ github.event.inputs.video_resolusi }}"
+
+          echo "OUTPUT_FILE=$OUTPUT_FILE" >> $GITHUB_ENV
+
+      - name: Upload Hasil ke GitHub Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasil-ai-${{ github.event.inputs.mode }}
+          path: work/${{ env.OUTPUT_FILE }}
+          compression-level: 0
