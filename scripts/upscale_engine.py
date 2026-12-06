@@ -10,7 +10,7 @@ import spandrel_extra_arches
 import torch
 from spandrel import ImageModelDescriptor, MAIN_REGISTRY, ModelLoader
 
-# Daftarkan arsitektur tambahan (wajib untuk CodeFormer di mode potret)
+# Daftarkan arsitektur tambahan (wajib untuk CodeFormer)
 MAIN_REGISTRY.add(*spandrel_extra_arches.EXTRA_REGISTRY)
 
 MODEL_CONFIG = {
@@ -20,7 +20,7 @@ MODEL_CONFIG = {
     },
     "hd_plus": {
         "file": "hdplus_4x_UltraSharp.pth",
-        "cas": 0.22,
+        "cas": 0.20,
     },
     "potret": {
         "file": "hdplus_4x_UltraSharp.pth",
@@ -28,8 +28,12 @@ MODEL_CONFIG = {
         "cas": 0.15,
     },
     "uhd_ai": {
-        "file": "uhd_RealESRGAN_x4plus.pth",
-        "cas": 0.20,
+        # Menggunakan multi-stage pipeline (Teks/Edge -> Micro-Face -> UltraSharp Texture + RealESRGAN)
+        "file": "hdplus_4x_UltraSharp.pth",
+        "stage1_model": "teks_4x_AnimeSharp.pth",
+        "smooth_model": "uhd_RealESRGAN_x4plus.pth",
+        "face_model": "potret_codeformer.pth",
+        "cas": 0.0,  # Nol artificial sharpening, murni detail generasi AI
     },
     "anime": {
         "file": "anime_RealESRGAN_x4plus_anime_6B.pth",
@@ -37,11 +41,11 @@ MODEL_CONFIG = {
     },
     "blur": {
         "file": "blur_4x_ClearRealityV1.pth",
-        "cas": 0.25,
+        "cas": 0.22,
     },
     "teks": {
         "file": "teks_4x_AnimeSharp.pth",
-        "cas": 0.35,
+        "cas": 0.30,
     },
 }
 
@@ -103,12 +107,22 @@ def tile_process(model, img_tensor, tile_size=512, tile_pad=32):
     return output
 
 
-def restore_faces_haar(bgr_img, codeformer_model, fidelity=0.75):
-    """Deteksi dan restorasi wajah khusus mode potret dengan feathered blending."""
+def run_model_rgb(rgb_float, model):
+    """Jalankan 1 pass model AI pada array RGB float32 [0..1]."""
+    tensor = torch.from_numpy(rgb_float).permute(2, 0, 1).unsqueeze(0)
+    out_tensor = tile_process(model, tensor)
+    out_rgb = out_tensor.squeeze(0).permute(1, 2, 0).clamp(0, 1).cpu().numpy()
+    return np.nan_to_num(out_rgb, nan=0.0, posinf=1.0, neginf=0.0)
+
+
+def restore_faces_haar(bgr_img, codeformer_model, fidelity=0.75, min_face=36):
+    """Deteksi dan restorasi wajah (termasuk wajah hero/avatar kecil) dengan feathered blending."""
     cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
     face_cascade = cv2.CascadeClassifier(cascade_path)
     gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
-    faces = face_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(48, 48))
+    faces = face_cascade.detectMultiScale(
+        gray, scaleFactor=1.12, minNeighbors=4, minSize=(min_face, min_face)
+    )
 
     if len(faces) == 0:
         return bgr_img
@@ -155,33 +169,71 @@ def restore_faces_haar(bgr_img, codeformer_model, fidelity=0.75):
     return result
 
 
+def upscale_uhd_wink_stage(bgr_img, ultra_model, stage1_model=None, smooth_model=None, face_model=None, fidelity=0.85):
+    """
+    Replikasi pipeline UHD AI Wink (Un-nerfed):
+    Stage 1: Teks/Structure clean -> 2x clean intermediate
+    Stage 2: Micro-face enhancement -> UltraSharp texture synthesis + RealESRGAN gradient balance
+    """
+    h_orig, w_orig = bgr_img.shape[:2]
+    rgb_orig = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+
+    # Stage 1: Rekonstruksi struktur & teks agar input ke tahap UHD bebas artefak kompresi
+    if stage1_model is not None:
+        print("[UHD AI - Stage 1] Rekonstruksi struktur & tepi teks...")
+        stage1_4x = run_model_rgb(rgb_orig, stage1_model)
+        # Turunkan ke 2x resolusi asli sebagai master HD bersih
+        target_w2, target_h2 = w_orig * 2, h_orig * 2
+        clean_2x_rgb = cv2.resize(stage1_4x, (target_w2, target_h2), interpolation=cv2.INTER_AREA)
+    else:
+        clean_2x_rgb = rgb_orig
+
+    # Restorasi wajah skala mikro (hero 3D & avatar profil) pada kanvas 2x
+    if face_model is not None:
+        clean_2x_bgr = cv2.cvtColor((clean_2x_rgb * 255.0).round().astype(np.uint8), cv2.COLOR_RGB2BGR)
+        clean_2x_bgr = restore_faces_haar(clean_2x_bgr, face_model, fidelity=fidelity, min_face=32)
+        clean_2x_rgb = cv2.cvtColor(clean_2x_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+
+    # Stage 2A: Sintesis tekstur mikro mendalam via UltraSharp
+    print("[UHD AI - Stage 2] Sintesis detail mikro & tekstur 5K...")
+    detail_rgb = run_model_rgb(clean_2x_rgb, ultra_model)
+
+    # Stage 2B: Penyeimbang gradasi halus via RealESRGAN_x4plus (mencegah noise pada langit/background)
+    if smooth_model is not None:
+        smooth_rgb = run_model_rgb(clean_2x_rgb, smooth_model)
+        # Ambil tekstur frekuensi tinggi dari UltraSharp + gradasi bersih dari RealESRGAN
+        low_freq_detail = cv2.GaussianBlur(detail_rgb, (0, 0), sigmaX=2.0)
+        high_freq_texture = detail_rgb - low_freq_detail
+        # Fidelity mengatur kekuatan tekstur mikro (0.85 -> 1.15x micro-detail)
+        texture_gain = 0.75 + (fidelity * 0.45)
+        blended = np.clip((smooth_rgb * 0.35 + detail_rgb * 0.65) + (high_freq_texture * (texture_gain - 0.65)), 0.0, 1.0)
+    else:
+        blended = detail_rgb
+
+    return (blended * 255.0).round().astype(np.uint8)
+
+
 def upscale_frame_array(bgr_img, model, fidelity=0.85, face_model=None, adaptive_multi_pass=False):
     if face_model is not None:
         bgr_img = restore_faces_haar(bgr_img, face_model, fidelity=fidelity)
 
     rgb = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-    tensor = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0)
+    out_rgb = run_model_rgb(rgb, model)
 
-    # Pass 1
-    out_tensor = tile_process(model, tensor)
-
-    # Adaptive Pass 2: jika input sangat kecil (< 800px), jalankan 1x lagi sebelum scale 5K
     if adaptive_multi_pass and max(bgr_img.shape[:2]) < 800:
-        out_tensor = tile_process(model, out_tensor.clamp(0, 1))
-
-    out_rgb = out_tensor.squeeze(0).permute(1, 2, 0).clamp(0, 1).cpu().numpy()
-    # Pengaman anti-black screen dari piksel NaN/Inf
-    out_rgb = np.nan_to_num(out_rgb, nan=0.0, posinf=1.0, neginf=0.0)
+        out_rgb = run_model_rgb(out_rgb, model)
 
     h_out, w_out = out_rgb.shape[:2]
     if fidelity < 0.999:
-        base_up = cv2.resize(rgb, (w_out, h_out), interpolation=cv2.INTER_CUBIC)
-        out_rgb = np.clip((out_rgb * fidelity) + (base_up * (1.0 - fidelity)), 0.0, 1.0)
+        # Pertahankan detail AI, hanya blend warna dasar agar tidak membocorkan blur bicubic
+        base_up = cv2.resize(rgb, (w_out, h_out), interpolation=cv2.INTER_LANCZOS4)
+        ai_detail = out_rgb - cv2.GaussianBlur(out_rgb, (0, 0), sigmaX=1.5)
+        out_rgb = np.clip((out_rgb * fidelity) + (base_up * (1.0 - fidelity)) + (ai_detail * 0.25), 0.0, 1.0)
 
     return (out_rgb * 255.0).round().astype(np.uint8)
 
 
-def process_image(args, model, face_model, cfg):
+def process_image(args, model, face_model, stage1_model, smooth_model, cfg):
     img = cv2.imread(args.input, cv2.IMREAD_UNCHANGED)
     if img is None:
         raise FileNotFoundError(f"Gagal membaca gambar: {args.input}")
@@ -194,12 +246,22 @@ def process_image(args, model, face_model, cfg):
         bgr = img if len(img.shape) == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
         alpha = None
 
-    final_rgb = upscale_frame_array(
-        bgr, model, fidelity=args.fidelity, face_model=face_model, adaptive_multi_pass=True
-    )
+    if args.mode == "uhd_ai":
+        final_rgb = upscale_uhd_wink_stage(
+            bgr,
+            ultra_model=model,
+            stage1_model=stage1_model,
+            smooth_model=smooth_model,
+            face_model=face_model,
+            fidelity=args.fidelity,
+        )
+    else:
+        final_rgb = upscale_frame_array(
+            bgr, model, fidelity=args.fidelity, face_model=face_model, adaptive_multi_pass=True
+        )
+
     h_out, w_out = final_rgb.shape[:2]
 
-    # Hanya aktifkan RGBA jika memang ada area transparan (mencegah layar hitam di galeri)
     if has_alpha and np.any(alpha < 255):
         alpha_up = cv2.resize(alpha, (w_out, h_out), interpolation=cv2.INTER_LANCZOS4)
         raw_bytes = np.dstack((final_rgb, alpha_up)).tobytes()
@@ -208,13 +270,10 @@ def process_image(args, model, face_model, cfg):
         raw_bytes = final_rgb.tobytes()
         pix_fmt = "rgb24"
 
-    # Adaptive 5K Longest-Edge (5120px) + Sharpening CAS
-    vf = (
-        f"scale='if(gte(iw,ih),5120,-2)':'if(gte(iw,ih),-2,5120)':flags=lanczos,"
-        f"cas={cfg['cas']}"
-    )
+    # Adaptive 5K Longest-Edge (5120px) + Sharpening CAS (0.0 untuk uhd_ai)
+    cas_filter = f",cas={cfg['cas']}" if cfg["cas"] > 0 else ""
+    vf = f"scale='if(gte(iw,ih),5120,-2)':'if(gte(iw,ih),-2,5120)':flags=lanczos{cas_filter}"
 
-    # Header sRGB standar Android + kompresi lossless efisien (~5-18 MB)
     cmd = [
         args.ffmpeg, "-y", "-v", "error",
         "-f", "rawvideo", "-pix_fmt", pix_fmt, "-s", f"{w_out}x{h_out}", "-r", "1", "-i", "pipe:0",
@@ -272,7 +331,8 @@ def process_video(args, model, face_model, cfg):
 
         nr_filter = NR_FILTERS.get(args.nr, "")
         target_h = args.video_res
-        vf = f"{nr_filter}scale=-2:{target_h}:flags=lanczos,cas={cfg['cas']}"
+        cas_filter = f",cas={cfg['cas']}" if cfg["cas"] > 0 else ""
+        vf = f"{nr_filter}scale=-2:{target_h}:flags=lanczos{cas_filter}"
 
         cmd = [
             args.ffmpeg, "-y", "-v", "error",
@@ -298,6 +358,17 @@ def process_video(args, model, face_model, cfg):
         shutil.rmtree(tmp_out, ignore_errors=True)
 
 
+def load_optional_model(loader, models_dir, filename):
+    if not filename:
+        return None
+    path = os.path.join(models_dir, filename)
+    if not os.path.exists(path):
+        return None
+    m = loader.load_from_file(path)
+    m.eval()
+    return m
+
+
 def main():
     parser = argparse.ArgumentParser(description="Custom AI Photo & Video Upscaler Engine")
     parser.add_argument("--mode", required=True, choices=MODEL_CONFIG.keys())
@@ -319,11 +390,9 @@ def main():
     assert isinstance(model, ImageModelDescriptor), f"Model utama invalid: {main_model_path}"
     model.eval()
 
-    face_model = None
-    if "face_model" in cfg:
-        face_path = os.path.join(args.models_dir, cfg["face_model"])
-        face_model = loader.load_from_file(face_path)
-        face_model.eval()
+    face_model = load_optional_model(loader, args.models_dir, cfg.get("face_model"))
+    stage1_model = load_optional_model(loader, args.models_dir, cfg.get("stage1_model"))
+    smooth_model = load_optional_model(loader, args.models_dir, cfg.get("smooth_model"))
 
     ext = os.path.splitext(args.input)[1].lower()
     is_video = ext in {".mp4", ".mkv", ".mov", ".webm", ".avi"}
@@ -331,8 +400,9 @@ def main():
     if is_video:
         process_video(args, model, face_model, cfg)
     else:
-        process_image(args, model, face_model, cfg)
+        process_image(args, model, face_model, stage1_model, smooth_model, cfg)
 
 
 if __name__ == "__main__":
     main()
+        
