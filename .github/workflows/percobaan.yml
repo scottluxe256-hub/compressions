@@ -49,7 +49,7 @@ jobs:
           GDRIVE_LINK="${{ github.event.inputs.gdrive_url }}"
           echo "Mengunduh dari Google Drive: $GDRIVE_LINK"
 
-          gdown "$GDRIVE_LINK" -O raw_videos/
+          gdown "$GDRIVE_LINK" -O raw_videos/input.mp4
 
           echo "Isi folder raw_videos:"
           ls -lh raw_videos
@@ -69,7 +69,9 @@ jobs:
           fi
 
           FILENAME=$(basename "$INPUT")
-          OUTPUT="compressed_videos/${FILENAME%.*}_${RES}p_H265_60fps.mp4"
+          BASENAME="${FILENAME%.*}"
+          SAFE_NAME=$(echo "$BASENAME" | sed 's/[^a-zA-Z0-9._-]/_/g' | cut -c1-80)
+          OUTPUT="compressed_videos/${SAFE_NAME}_${RES}p_H265_60fps.mp4"
 
           echo "🚀 Memproses kompresi H.265 (${RES}p - 60fps Smooth Minterpolate): $FILENAME"
 
