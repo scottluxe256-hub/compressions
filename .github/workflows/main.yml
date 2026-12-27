@@ -90,11 +90,11 @@ jobs:
           ./ffmpeg -nostdin \
           -i "$INPUT" \
           -r 60 \
-          -c:v libx264 -preset slower -crf 23 -profile:v high -level 4.2 -pix_fmt yuv420p \
+          -c:v libx264 -preset slower -crf 24 -profile:v high -level 4.2 -pix_fmt yuv420p \
           -g 120 -keyint_min 30 \
           -x264-params "level=4.2:ref=8:bframes=8:b-adapt=2:aq-mode=3:aq-strength=0.8:psy-rd=1.0,0.15:trellis=2:deblock=0,0:nr=250:rc-lookahead=60:me=umh:merange=24:subme=8:threads=0:colorprim=bt709:transfer=bt709:colormatrix=bt709" \
           -sws_flags spline+accurate_rnd \
-          -vf "fps=fps=60:round=near,setpts=N/60/TB,scale='if(gt(iw,ih),-2,${RES})':'if(gt(iw,ih),${RES},-2)':flags=spline+accurate_rnd+full_chroma_int+full_chroma_inp" \
+          -vf "setpts=N/60/TB,scale='if(gt(iw,ih),-2,${RES})':'if(gt(iw,ih),${RES},-2)':flags=spline+accurate_rnd+full_chroma_int+full_chroma_inp" \
           -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
           -c:a copy \
           -shortest \
