@@ -44,7 +44,7 @@ jobs:
           echo "Downloading FFmpeg from: $URL"
           curl -L "$URL" -o ffmpeg
           chmod +x ffmpeg
-
+          
       - name: Download File dari Google Drive
         env:
           INPUT_GDRIVE_URL: ${{ github.event.inputs.gdrive_url }}
@@ -56,7 +56,7 @@ jobs:
             exit 1
           fi
 
-          # Ekstrak File ID otomatis (support link /file/d/..., ?id=..., atau File ID langsung)
+          # Ekstrak File ID otomatis
           FILE_ID=$(python3 -c "
           import re, sys
           s = sys.argv[1].strip()
@@ -70,7 +70,7 @@ jobs:
           fi
 
           echo "Mengunduh File ID: $FILE_ID"
-          (cd raw_videos && gdown "https://drive.google.com/uc?id=${FILE_ID}")
+          gdown "https://drive.google.com/uc?id=${FILE_ID}" -O "raw_videos/input.mp4"
 
           echo "Isi folder raw_videos:"
           ls -la raw_videos
