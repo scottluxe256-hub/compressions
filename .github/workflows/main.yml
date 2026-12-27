@@ -3,10 +3,10 @@ name: Compress H264 Single File (Ubuntu)
 on:
   workflow_dispatch:
     inputs:
-      mega_url:
-        description: 'URL File MEGA (Direct File Link)'
+      gdrive_url:
+        description: 'URL atau File ID Google Drive (Akses: Anyone with the link)'
         required: false
-        default: 'https://mega.nz/file/imxX0Y7J#nYNqcBK0YMyunNQ9AEvkGOXnUNeG-3Vbw3yeGa9E9Ow'
+        default: ''
       resolution:
         description: 'Resolusi Sisi Pendek (1:1 / Portrait / Landscape)'
         required: true
@@ -22,7 +22,7 @@ on:
 
 env:
   DEFAULT_FFMPEG_URL: 'https://github.com/scottluxe256-hub/compressions/releases/download/9.0.2/ffmpeg'
-  DEFAULT_MEGA_URL: 'https://mega.nz/file/imxX0Y7J#nYNqcBK0YMyunNQ9AEvkGOXnUNeG-3Vbw3yeGa9E9Ow'
+  DEFAULT_GDRIVE_URL: ''
 
 jobs:
   compress-h264-ubuntu:
@@ -34,36 +34,43 @@ jobs:
       - name: Setup Folders & Install Tools
         run: |
           mkdir -p raw_videos compressed_videos
-          sudo apt-get update
-          sudo apt-get install -y megatools || true
+          python3 -m pip install --upgrade --break-system-packages gdown || python3 -m pip install --upgrade gdown
 
       - name: Download Custom Linux ffmpeg
+        env:
+          INPUT_FFMPEG_URL: ${{ github.event.inputs.ffmpeg_url }}
         run: |
-          URL="${{ github.event.inputs.ffmpeg_url }}"
-          if [ -z "$URL" ]; then
-            URL="${{ env.DEFAULT_FFMPEG_URL }}"
-          fi
+          URL="${INPUT_FFMPEG_URL:-$DEFAULT_FFMPEG_URL}"
           echo "Downloading FFmpeg from: $URL"
           curl -L "$URL" -o ffmpeg
           chmod +x ffmpeg
 
-      - name: Download File dari MEGA
+      - name: Download File dari Google Drive
+        env:
+          INPUT_GDRIVE_URL: ${{ github.event.inputs.gdrive_url }}
         run: |
-          MEGA_LINK="${{ github.event.inputs.mega_url }}"
-          if [ -z "$MEGA_LINK" ]; then
-            MEGA_LINK="${{ env.DEFAULT_MEGA_URL }}"
+          GDRIVE_LINK="${INPUT_GDRIVE_URL:-$DEFAULT_GDRIVE_URL}"
+
+          if [ -z "$GDRIVE_LINK" ]; then
+            echo "❌ URL atau File ID Google Drive belum diisi!"
+            exit 1
           fi
 
-          # Konversi /file/ID#KEY menjadi /#!ID!KEY
-          OLD_MEGA_LINK=$(echo "$MEGA_LINK" | sed -E 's|/file/([^#]+)#|/#!\1!|')
+          # Ekstrak File ID otomatis (support link /file/d/..., ?id=..., atau File ID langsung)
+          FILE_ID=$(python3 -c "
+          import re, sys
+          s = sys.argv[1].strip()
+          m = re.search(r'/d/([a-zA-Z0-9_-]+)', s) or re.search(r'[?&]id=([a-zA-Z0-9_-]+)', s)
+          print(m.group(1) if m else s)
+          " "$GDRIVE_LINK")
 
-          echo "Mengunduh dari: $OLD_MEGA_LINK"
+          if [ -z "$FILE_ID" ]; then
+            echo "❌ Gagal membaca File ID dari link: $GDRIVE_LINK"
+            exit 1
+          fi
 
-          megatools dl "$OLD_MEGA_LINK" --path raw_videos || {
-            echo "⚠️ Megatools gagal, mencoba fallback via Python mega.py..."
-            python3 -m pip install mega.py
-            python3 -c "from mega import Mega; m = Mega().login(); m.download_url('$OLD_MEGA_LINK', dest_path='raw_videos')"
-          }
+          echo "Mengunduh File ID: $FILE_ID"
+          (cd raw_videos && gdown "https://drive.google.com/uc?id=${FILE_ID}")
 
           echo "Isi folder raw_videos:"
           ls -la raw_videos
