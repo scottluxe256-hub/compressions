@@ -49,8 +49,7 @@ jobs:
           GDRIVE_LINK="${{ github.event.inputs.gdrive_url }}"
           echo "Mengunduh dari Google Drive: $GDRIVE_LINK"
 
-          # Simpan langsung dengan nama aman, atau pakai --fuzzy
-          gdown --fuzzy "$GDRIVE_LINK" -O raw_videos/input_video.mp4
+          gdown "$GDRIVE_LINK" -O raw_videos/input_video.mp4
 
           echo "Isi folder raw_videos:"
           ls -lh raw_videos
